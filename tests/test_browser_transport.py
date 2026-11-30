@@ -6,6 +6,7 @@ import socket
 import struct
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -169,6 +170,8 @@ class BrowserTransportTests(unittest.TestCase):
             self.processes.append(process)
             return process
 
+        # 多数用例按无窗口模式验；窗口模式的用例显式传 `headless=lambda: False`。
+        options.setdefault("headless", lambda: True)
         transport = BrowserTransport(executable, self.profile, ("--no-proxy-server",), popen=popen,
                                      targets=server.targets, clock=self.clock, sleep=self.clock.sleep,
                                      auto_seconds=40, idle_seconds=600, **options)
@@ -393,7 +396,7 @@ class BrowserTransportTests(unittest.TestCase):
         started = self.clock.now
         with self.assertRaises(ChallengeUnsolved) as caught:
             transport(request, 10, 4096)
-        self.assertIn("后台请求", str(caught.exception))
+        self.assertIn("background request was ended", str(caught.exception))
         self.assertEqual(self.clock.now - started, 20)
         self.assertEqual(window_shows(server), 0)
         self.assertEqual(browser_transport.attention(), [])
@@ -450,6 +453,93 @@ class BrowserTransportTests(unittest.TestCase):
         browser.place(visible=False)
         self.assertFalse(any(method in {"Page.bringToFront", "Browser.setWindowBounds"}
                              for method, _ in server.calls))
+
+    def test_the_window_mode_keeps_the_window_off_screen_and_waits_for_a_click_without_taking_focus(self):
+        """默认的窗口模式：窗口开在屏幕外；自动过不了就登记等人点，但不把窗口挪上屏、不顶到前台。
+        等满还没过就报，同一站下一次不再等，页面正常打开后才恢复等人。"""
+        passes = {"through": False}
+
+        def handler(method, params):
+            if method == "Runtime.evaluate" and is_document(params):
+                return {"result": {"value": document_reply("https://javten.com/x")}}
+            if method == "Runtime.evaluate":
+                if passes["through"]:
+                    return {"result": {"value": state_reply("JAVten", url="https://javten.com/x")}}
+                if self.clock.now - started >= 20:
+                    seen.append(list(browser_transport.attention()))
+                return {"result": {"value": state_reply("Just a moment...")}}
+            return self.generic(method, params)
+
+        seen = []
+        transport, server = self.make(handler, headless=lambda: False, click_seconds=120)
+        request = HttpRequest("GET", "https://javten.com/x", {})
+        started = self.clock.now
+        with self.assertRaises(ChallengeUnsolved):
+            transport(request, 10, 4096)
+        command = self.launches[0]
+        self.assertNotIn("--headless=new", command)
+        self.assertIn("--window-position=-32000,-32000", command)
+        self.assertEqual(self.clock.now - started, 20 + 120, "自动时限之后再等人点两分钟")
+        self.assertTrue(any(entries and "javten.com" in entries[0] for entries in seen), "等人点时登记在 attention")
+        self.assertEqual(browser_transport.attention(), [], "放弃后撤掉登记")
+        self.assertFalse(any(method in {"Page.bringToFront", "Browser.setWindowBounds"} for method, _ in server.calls),
+                         "窗口留在屏幕外，不上屏、不抢前台")
+        started = self.clock.now
+        with self.assertRaises(ChallengeUnsolved) as caught:
+            transport(request, 10, 4096)
+        self.assertEqual(self.clock.now - started, 20, "上次没人点，这次只等自动时限")
+        self.assertIn("does not wait again", str(caught.exception))
+        passes["through"] = True
+        self.assertEqual(transport(request, 10, 4096).status, 200)
+
+    def test_opening_the_off_screen_window_from_the_taskbar_brings_it_on_screen_without_forcing_focus(self):
+        """窗口模式下用户点任务栏（屏幕外的窗口只会被最小化）：放回屏幕内给人点，不调 `Page.bringToFront`；
+        过了之后收起来。"""
+        state = {"minimized": False, "placed": False}
+
+        def handler(method, params):
+            if method == "Browser.getWindowBounds":
+                return {"bounds": {"windowState": "minimized" if state["minimized"] else "normal"}}
+            if method == "Browser.setWindowBounds" and params["bounds"].get("windowState") == "normal":
+                state["minimized"], state["placed"] = False, True
+            if method == "Runtime.evaluate" and is_document(params):
+                return {"result": {"value": document_reply("https://javten.com/x")}}
+            if method == "Runtime.evaluate":
+                if state["placed"] and self.clock.now - started >= 8:
+                    return {"result": {"value": state_reply("JAVten", url="https://javten.com/x")}}
+                if self.clock.now - started >= 3:
+                    state["minimized"] = not state["placed"]
+                return {"result": {"value": state_reply("Just a moment...")}}
+            return self.generic(method, params)
+
+        transport, server = self.make(handler, headless=lambda: False)
+        started = self.clock.now
+        self.assertEqual(transport(HttpRequest("GET", "https://javten.com/x", {}), 10, 4096).status, 200)
+        windows = [params["bounds"] for method, params in server.calls if method == "Browser.setWindowBounds"]
+        self.assertEqual(windows[0], {"windowState": "normal"})
+        self.assertEqual((windows[1]["left"], windows[1]["top"]), browser_transport.ONSCREEN)
+        self.assertEqual(windows[-1], {"windowState": "minimized"}, "过了就收起来")
+        self.assertFalse(any(method == "Page.bringToFront" for method, _ in server.calls))
+        self.assertEqual(browser_transport.attention(), [])
+
+    def test_changing_the_mode_relaunches_the_browser_for_the_next_request(self):
+        """采集设置里换了模式，下一条请求就按新模式重开浏览器。"""
+        mode = {"headless": False}
+
+        def handler(method, params):
+            if method == "Runtime.evaluate" and is_document(params):
+                return {"result": {"value": document_reply("https://javten.com/x")}}
+            if method == "Runtime.evaluate":
+                return {"result": {"value": state_reply("JAVten", url="https://javten.com/x")}}
+            return self.generic(method, params)
+
+        transport, _server = self.make(handler, headless=lambda: mode["headless"])
+        request = HttpRequest("GET", "https://javten.com/x", {})
+        transport(request, 10, 4096)
+        transport(request, 10, 4096)
+        mode["headless"] = True
+        transport(request, 10, 4096)
+        self.assertEqual(["--headless=new" in command for command in self.launches], [False, True])
 
     def test_a_site_gate_is_clicked_and_the_page_it_returns_to_is_read(self):
         """FC2PPV-DB 的年龄门：落到 `/age-verify` 就点匹配的按钮，等地址离开那个路径再读文档。"""
@@ -580,6 +670,72 @@ class WebSocketTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as caught:
                 ws.call("Page.navigate", url="about:blank")
         self.assertIn("no target", str(caught.exception))
+
+    def test_cdp_event_callback_receives_an_event_before_the_call_returns(self):
+        server = FakeCdp(lambda method, params: {})
+        self.addCleanup(server.close)
+        ws = _WebSocket(f"ws://127.0.0.1:{server.port}/devtools/page/T1")
+        self.addCleanup(ws.close)
+        event = {"method": "Network.loadingFinished", "params": {"requestId": "access-token"}}
+        observed = []
+        ws.on_event = observed.append
+        frames = [json.dumps(event), json.dumps({"id": 1, "result": {"value": "ready"}})]
+        with patch.object(ws, "recv", side_effect=frames):
+            self.assertEqual(ws.call("Runtime.evaluate", expression="true"), {"value": "ready"})
+        self.assertEqual(observed, [event])
+
+
+    def test_a_page_that_keeps_sending_events_cannot_hold_a_call_past_its_deadline(self):
+        """回包永远不到、事件却一直推来：期限按整次调用算，到期抛超时并丢掉这条连接。"""
+        server = ChattyCdp()
+        self.addCleanup(server.close)
+        ws = _WebSocket(f"ws://127.0.0.1:{server.port}/devtools/page/T1")
+        self.addCleanup(ws.close)
+        outcome = []
+
+        def call():
+            try:
+                ws.call("Page.enable", timeout=0.5)
+            except Exception as error:
+                outcome.append(error)
+        worker = threading.Thread(target=call, daemon=True)
+        started = time.monotonic()
+        worker.start()
+        worker.join(5)
+        self.assertFalse(worker.is_alive(), "调用一直挂着")
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertIsInstance(outcome[0], TimeoutError)
+        with self.assertRaises(OSError):
+            ws.sock.recv(1)
+
+
+class ChattyCdp(FakeCdp):
+    """握手后每 50 毫秒推一条事件，从不回答命令。"""
+
+    def __init__(self):
+        super().__init__(lambda method, params: {})
+
+    def serve(self, connection: socket.socket):
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = connection.recv(4096)
+            if not chunk:
+                return
+            head += chunk
+        request = head.split(b"\r\n\r\n", 1)[0]
+        key = next(line.split(b":", 1)[1].strip() for line in request.split(b"\r\n") if line.lower().startswith(b"sec-websocket-key"))
+        accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+        connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                           b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+        event = json.dumps({"method": "Network.dataReceived", "params": {}}).encode()
+        try:
+            for _ in range(200):
+                connection.sendall(bytes([0x81, len(event)]) + event)
+                time.sleep(0.05)
+        except OSError:
+            pass
+        finally:
+            connection.close()
 
 
 class BrowserLookupTests(unittest.TestCase):
