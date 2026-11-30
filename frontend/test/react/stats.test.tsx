@@ -33,8 +33,8 @@ const payload = (overrides: Partial<StatsData> = {}): StatsData => ({
     { k: '115', n: 1, bytes: 1073741824, videos: 1 }],
   by_medium: [{ k: 'video', n: 4, bytes: 4294967296 }, { k: 'image', n: 6, bytes: 1048576 }],
   by_library: [{ k: 'main', name: '主库', icon: 'film', videos: 4, bytes: 4294967296 }],
-  by_length: [{ k: '速食', n: 1 }, { k: '短', n: 3 }, { k: '中', n: 0 }, { k: '长', n: 0 }],
-  by_quality: [{ k: '4K', n: 0 }, { k: '2K', n: 0 }, { k: '1080P', n: 4 }, { k: '720P', n: 0 }, { k: '低画质', n: 0 }],
+  by_length: [{ k: 'quick', n: 1 }, { k: 'short', n: 3 }, { k: 'medium', n: 0 }, { k: 'long', n: 0 }],
+  by_quality: [{ k: '4K', n: 0 }, { k: '2K', n: 0 }, { k: '1080P', n: 4 }, { k: '720P', n: 0 }, { k: 'low', n: 0, label_code: 'taste.qualityBand.low' }],
   play_activity: {
     timezone: 'UTC+08:00',
     days: [{ date: '2026-09-20', count: 1 }, { date: '2026-09-22', count: 1 }],
@@ -190,8 +190,8 @@ it('库存那一层按时长、画质、文件类型各出一张分布图，页�
 });
 
 it('分布图的分档：时长换成分钟区间，文件类型多的在前，播放次数长尾并档', () => {
-  expect(lengthRows([{ k: '速食', n: 1 }, { k: '长', n: 2 }, { k: '超长', n: 3 }]))
-    .toEqual([{ name: '<5 分钟', value: 1 }, { name: '>40 分钟', value: 2 }, { name: '超长', value: 3 }]);
+  expect(lengthRows([{ k: 'quick', n: 1 }, { k: 'long', n: 2 }, { k: 'extra', n: 3 }]))
+    .toEqual([{ name: '<5 分钟', value: 1 }, { name: '>40 分钟', value: 2 }, { name: 'extra', value: 3 }]);
   expect(mediumRows([{ k: 'video', n: 4, bytes: 0 }, { k: 'account', n: 9, bytes: 0 }, { k: 'x', n: 1, bytes: 0 }]))
     .toEqual([{ name: '账号', value: 9 }, { name: '视频', value: 4 }, { name: 'x', value: 1 }]);
   expect(replayRows([{ k: 1, n: 52 }, { k: 2, n: 13 }, { k: 4, n: 6 }, { k: 7, n: 1 }, { k: 9, n: 1 }, { k: 12, n: 2 }]))
@@ -263,7 +263,7 @@ it('全是 0 的分布图与没有分段的径向图都换成说明卡', async (
   expect(panel.querySelector('section[aria-label="画质"] p')?.textContent).toBe('探测画质后，这里会显示画质分布。');
 });
 
-it('计数取不到时读「未取得」，不白屏也不读成 NaN', async () => {
+it('计数取不到时读「未知」，不白屏也不读成 NaN', async () => {
   const { host } = await open(payload({
     tag_cov: null,
     attribution: { videos: 4, creator: null, code: null, studio: null, thumb: null, duration: null },
@@ -273,20 +273,20 @@ it('计数取不到时读「未取得」，不白屏也不读成 NaN', async () 
     },
   }));
   const cards = [...host.querySelectorAll('[role=tablist]')[0]!.querySelectorAll('[role=tab]')];
-  expect(cards.map((tab) => tab.querySelector('b')?.textContent)).toEqual(['4', '未取得', '未取得', '1 个卷']);
+  expect(cards.map((tab) => tab.querySelector('b')?.textContent)).toEqual(['4', '未知', '未知', '1 个卷']);
   expect(host.textContent).not.toContain('NaN');
 });
 
 it('计数加千分位，百分比夹在 0 到 100，有一点就不读 0%', () => {
   expect(fmtCount(1234567)).toBe((1234567).toLocaleString());
-  expect(fmtCount(null)).toBe('未取得');
+  expect(fmtCount(null)).toBe('未知');
   expect([percentOf(150, 100), percentOf(-3, 100), percentOf(5, 0), percentOf(null, 10)]).toEqual([100, 0, 0, 0]);
   expect([percentText(1, 1000), percentText(0, 1000), percentText(1, 2)]).toEqual(['<1%', '0%', '50%']);
 });
 
 it('播放时长：不到一小时读分钟，不到 48 小时读小时，再往上读天', () => {
   expect([playedFor(1800), playedFor(7200), playedFor(48 * 3600), playedFor(-5), playedFor(null)])
-    .toEqual(['30 分钟', '2.0 小时', '2 天', '0 分钟', '未取得']);
+    .toEqual(['30 分钟', '2.0 小时', '2 天', '0 分钟', '未知']);
 });
 
 it('径向图超过六段并掉尾部，体积跟着合计；负数与非有限值不画', () => {
@@ -334,7 +334,7 @@ it('取不到容量的卷不画使用率，只说取不到', async () => {
   }));
   await click(tabNamed(host, '使用空间'));
   const panel = host.querySelectorAll('[role=tabpanel]')[0]!;
-  expect(panel.textContent).toContain('容量未取得');
+  expect(panel.textContent).toContain('容量未知');
   expect(panel.textContent).toContain('未映射');
   expect(panel.querySelector('[role=meter]')).toBeNull();
 });
@@ -389,7 +389,8 @@ it('快进扫过和正常看完是两回事，一行里分得出来', async () =
 });
 
 it('空馆藏提供添加媒体入口，链到媒体库设置', async () => {
-  const { host } = await open(payload({ by_loc: [], by_library: [] }));
+  const { host } = await open(payload({ by_loc: [], by_library: [], top_tags: [], recent: [], tag_source: [] }));
+  expect(host.querySelectorAll('[data-empty-state]')).toHaveLength(1);
   expect(host.querySelector('h3')?.textContent).toBe('还没有视频');
   expect(radialCharts(host)).toEqual([]);
   expect(host.querySelector('[role=tabpanel] section[aria-label]')).toBeNull();

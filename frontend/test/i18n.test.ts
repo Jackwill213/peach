@@ -3,11 +3,10 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { createTranslator, resolveInterfaceLanguage, resources, storedInterfaceLanguage, INTERFACE_LANGUAGES, SOURCE_LANGUAGE } from '../src/i18n';
-// @ts-expect-error 检查脚本是纯 ESM，没有类型声明
-import { BASELINE, countLiterals, scan } from '../scripts/i18n-literals.mjs';
+import { countLiterals, scan } from '../scripts/i18n-literals.ts';
 
 const frontend = resolve(__dirname, '..');
-const locales = join(frontend, 'src/locales');
+const locales = join(frontend, '../resources/locales');
 
 type Tree = { [key: string]: string | Tree };
 const flatten = (tree: Tree, prefix = ''): Record<string, string> => Object.fromEntries(Object.entries(tree).flatMap(
@@ -17,8 +16,9 @@ const namespaces = (language: string) => readdirSync(join(locales, language)).ma
 const placeholders = (text: string) => [...text.matchAll(/\{\{\s*([^},\s]+)[^}]*\}\}/g)].map((match) => match[1]).sort();
 /* 复数键按 i18next v4：中文只有 `_other`，英文另有 `_one`；比键时折成同一个基名。 */
 const base = (key: string) => key.replace(/_(zero|one|two|few|many|other)$/, '');
+const extraPlaceholders = (source: string, text: string) => placeholders(text).filter((name) => !placeholders(source).includes(name));
 
-/** TBX 里每条术语：中文词、英文写法、是不是禁用写法。 */
+/** TBX 里每条术语：中文词、英文写法、是不是禁用写法、Weblate 标记。 */
 function glossary() {
   const doc = new DOMParser().parseFromString(readFileSync(join(locales, 'glossary/en.tbx'), 'utf8'), 'application/xml');
   return [...doc.querySelectorAll('termEntry')].map((entry) => {
@@ -26,7 +26,8 @@ function glossary() {
     const target = lang('en')?.querySelector('tig');
     return {
       id: entry.getAttribute('id') || '',
-      zh: lang('zh-CN')?.querySelector('term')?.textContent?.trim() || '',
+      flags: (entry.getAttribute('weblate-flags') || '').split(',').map((flag) => flag.trim()).filter(Boolean),
+      zh: lang('zh-Hans')?.querySelector('term')?.textContent?.trim() || '',
       en: target?.querySelector('term')?.textContent?.trim() || '',
       forbidden: target?.querySelector('termNote[type="administrativeStatus"]')?.textContent?.trim() === 'forbidden',
     };
@@ -44,8 +45,9 @@ describe('界面文案的语言资源', () => {
   });
 
   it('入口登记的资源就是目录里的全部文件', () => {
+    /* `cli` 只给 `peach` 命令行用（ADR-0159 第三条），不打进前端包。 */
     for (const language of INTERFACE_LANGUAGES) {
-      expect(Object.keys(resources[language]).sort(), language).toEqual(namespaces(language));
+      expect(Object.keys(resources[language]).sort(), language).toEqual(namespaces(language).filter((ns) => ns !== 'cli'));
     }
   });
 
@@ -54,9 +56,28 @@ describe('界面文案的语言资源', () => {
       const zh = read(SOURCE_LANGUAGE, ns), en = read('en', ns);
       for (const [key, text] of Object.entries(en)) {
         const source = zh[key] ?? zh[`${base(key)}_other`] ?? zh[base(key)] ?? '';
-        expect(placeholders(text), `${ns}:${key}`).toEqual(placeholders(source));
+        /* 单数可以省掉必然是 1 的数字（Every hour），但不能多出源文没有的占位。 */
+        if (key.endsWith('_one')) expect(placeholders(text).filter((name) => !placeholders(source).includes(name)), `${ns}:${key}`).toEqual([]);
+        else expect(placeholders(text), `${ns}:${key}`).toEqual(placeholders(source));
       }
     }
+  });
+
+  it('Weblate 回流的其他语言不多出源文没有的插值占位', () => {
+    /* 多出的占位会原样显示成 {{名字}}；漏掉的由 Weblate 的强制检查拦。源文已删的键随后由 Weblate 的清理插件删掉，这里跳过。 */
+    expect(extraPlaceholders('共 {{count}} 部', 'Total {{count}} in {{library}}')).toEqual(['library']);
+    const hits: string[] = [];
+    for (const language of readdirSync(locales).filter((name) => ![SOURCE_LANGUAGE, 'en', 'glossary'].includes(name))) {
+      for (const ns of namespaces(language).filter((name) => namespaces(SOURCE_LANGUAGE).includes(name))) {
+        const zh = read(SOURCE_LANGUAGE, ns);
+        for (const [key, text] of Object.entries(read(language, ns))) {
+          const source = zh[key] ?? zh[`${base(key)}_other`] ?? zh[base(key)];
+          const extra = source === undefined ? [] : extraPlaceholders(source, text);
+          if (extra.length) hits.push(`${language}/${ns}:${key} 多出 ${extra.join('、')}`);
+        }
+      }
+    }
+    expect(hits).toEqual([]);
   });
 
   it('译文不用术语表里禁用的写法', () => {
@@ -82,6 +103,13 @@ describe('界面文案的语言资源', () => {
     expect(terms.length).toBeGreaterThan(0);
     expect(terms.filter((term) => !term.zh || !term.en)).toEqual([]);
     expect(new Set(terms.map((term) => term.id)).size).toBe(terms.length);
+  });
+
+  it('定稿术语都标成 terminology，Weblate 才会把它补进每门语言的术语表', () => {
+    /* 双语 TBX 没有新语言的模板，Weblate 新开语言时只建空文件；带这个标记的源术语由它同步到全部语言。禁用写法只针对英文，不同步。 */
+    const terms = glossary();
+    expect(terms.filter((term) => !term.forbidden && !term.flags.includes('terminology')).map((term) => term.id)).toEqual([]);
+    expect(terms.filter((term) => term.forbidden && term.flags.includes('terminology')).map((term) => term.id)).toEqual([]);
   });
 });
 
@@ -143,16 +171,48 @@ describe('界面语言', () => {
     visit(join(frontend, 'src'));
     expect(offenders).toEqual([]);
   });
+
+  it('日期和时间按界面语言排版，不跟浏览器语言', () => {
+    // 不传区域就按浏览器语言出格式：界面固定成英文、浏览器是中文时，英文句子里会夹一段中文格式的日期。
+    const unlocalized = /toLocale(Date|Time)String\(\s*(\)|undefined)|new Date\([^)]*\)\.toLocaleString\(\s*(\)|undefined)|toLocaleString\(\s*undefined/;
+    const offenders: string[] = [];
+    const visit = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) { if (entry.name !== 'locales') visit(path); continue; }
+        if (!/\.(ts|tsx|js)$/.test(entry.name)) continue;
+        readFileSync(path, 'utf8').split('\n').forEach((line, index) => {
+          if (unlocalized.test(line)) offenders.push(`${path}:${index + 1}`);
+        });
+      }
+    };
+    visit(join(frontend, 'src'));
+    expect(offenders, '传 i18n 的 interfaceLanguage').toEqual([]);
+  });
 });
 
-describe('写死的中文文案只减不增', () => {
-  it('逐个文件不超过基线，基线外的文件没有中文文案', () => {
-    const baseline: Record<string, number> = JSON.parse(readFileSync(BASELINE, 'utf8'));
-    const raised = Object.entries(scan() as Record<string, number>)
-      .filter(([file, count]) => count > (baseline[file] ?? 0))
-      .map(([file, count]) => `${file}: ${count}（基线 ${baseline[file] ?? 0}）`);
-    expect(raised, '新文案写进 src/locales/<语言>/*.json，用 t() 取；抽走后跑 node scripts/i18n-literals.mjs --write 收紧基线').toEqual([]);
+describe('前端不写死中文', () => {
+  it('src 下没有未豁免的中文文案', () => {
+    expect(scan(), '新文案写进 resources/locales/<语言>/*.json，用 t() 取；不是界面文案的中文在同一行或上一行写 // i18n-exempt: 理由').toEqual({});
   }, 60_000);
+
+  it('外壳页面里的中文文字和属性都标了翻译键，键在资源里', () => {
+    const doc = new DOMParser().parseFromString(readFileSync(join(frontend, '../web/index.html'), 'utf8'), 'text/html');
+    const zh = Object.fromEntries(namespaces(SOURCE_LANGUAGE).flatMap((ns) => Object.keys(read(SOURCE_LANGUAGE, ns)).map((key) => [`${ns}:${key}`, true])));
+    const missing: string[] = [];
+    for (const node of doc.body.querySelectorAll<HTMLElement>('*')) {
+      if (node.closest('script, style, svg')) continue;
+      const own = [...node.childNodes].filter((child) => child.nodeType === 3).map((child) => child.textContent).join('');
+      const marks: [string, string | undefined, string | null][] = [['文字', node.dataset.i18n, /[㐀-鿿]/.test(own) ? own.trim() : null],
+        ...(['title', 'aria-label', 'placeholder'] as const).map((name): [string, string | undefined, string | null] =>
+          [name, node.getAttribute(`data-i18n-${name}`) ?? undefined, /[㐀-鿿]/.test(node.getAttribute(name) ?? '') ? node.getAttribute(name) : null])];
+      for (const [what, key, text] of marks) {
+        if (text && !key) missing.push(`#${node.id || node.tagName} ${what}「${text}」没有键`);
+        if (key && !zh[key]) missing.push(`#${node.id || node.tagName} ${what} 的键 ${key} 不在资源里`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
 
   it('计数认字符串、模板和 JSX 文字，不认注释、对象键、导入路径和 console', () => {
     const source = [
@@ -165,5 +225,32 @@ describe('写死的中文文案只减不增', () => {
       "const d = 'plain';",
     ].join('\n');
     expect(countLiterals('sample.tsx', source)).toBe(3);
+  });
+
+  it('只有中文全角标点的字符串也算写死：英文界面会露出「：」「；」', () => {
+    const source = [
+      "const a = [label, detail].join('：');",
+      "const b = reasons.join('；');",
+      "const c = `${name} · ${size}`;",
+      "const d = 'iPhone/iPad…';",
+    ].join('\n');
+    expect(countLiterals('sample.ts', source)).toBe(2);
+  });
+
+  it('同一行或上一行写明理由的 i18n-exempt 不计数，没写理由的照算', () => {
+    const source = [
+      "const a = tag === '竖屏'; // i18n-exempt: 标签值",
+      '// i18n-exempt: 服务端原文',
+      "const b = message.startsWith('整理跳过');",
+      "const c = '没理由'; // i18n-exempt:",
+      "const d = '不豁免';",
+    ].join('\n');
+    expect(countLiterals('sample.ts', source)).toBe(2);
+  });
+
+  it('整文件豁免只认文件头注释里写明理由的 i18n-exempt-file', () => {
+    expect(countLiterals('a.js', "/* 核心。\n * i18n-exempt-file: classic script */\nconst a = '中文';")).toBe(0);
+    expect(countLiterals('b.js', "const x = 1;\n/* i18n-exempt-file: 不在文件头 */\nconst a = '中文';")).toBe(1);
+    expect(countLiterals('c.js', "/* i18n-exempt-file: */\nconst a = '中文';")).toBe(1);
   });
 });
