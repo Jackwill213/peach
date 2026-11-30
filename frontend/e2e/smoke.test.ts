@@ -20,6 +20,7 @@ import type { Browser, Locator, Page } from 'playwright-core';
 
 import { configurationBody, expectBody, layout, launch, requiredEnv, settle, unmanagedScrollers, visit, VIEWPORTS } from './harness.ts';
 import { mockJavDetail } from './jav-detail-fixture.ts';
+import { CLEANUP_HASH_REDIRECTS } from '../src/cleanup-routes.ts';
 
 interface Route {
   path: string;
@@ -56,8 +57,14 @@ const statsInventoryTab = (page: Page): Locator =>
 const ROUTES: readonly Route[] = [
   { path: '/works/EXM-001', body: page => [page.locator('#stage [data-jav-detail] h1'), page.getByRole('img', { name: 'EXM-001 封面', exact: true })] },
   { path: '/jav', body: page => [heading(page, '#javLibraryHeader', 'JAV'), page.getByRole('tab', { name: '馆藏', exact: true, selected: true }), page.locator('#grid [data-media-card]:visible, #grid [data-media-empty]:visible').first()] },
-  { path: '/jav?tab=discover', body: page => [heading(page, '#stats', 'JAV'), page.getByRole('tab', { name: '发现', exact: true, selected: true }), page.getByText('暂无匹配口味的作品', { exact: true })] },
-  { path: '/jav?tab=wants', body: page => [heading(page, '#stats', 'JAV'), page.getByRole('tab', { name: '想要', exact: true, selected: true }), page.getByText('还没有想要的作品', { exact: true })] },
+  { path: '/jav?tab=discover', body: page => [heading(page, '#javLibraryHeader', 'JAV'), page.getByRole('tab', { name: '发现', exact: true, selected: true }), page.getByText('暂无匹配口味的作品', { exact: true })] },
+  { path: '/jav?tab=wants', body: page => [heading(page, '#javLibraryHeader', 'JAV'), page.getByRole('tab', { name: '想要', exact: true, selected: true }), page.getByText('还没有想要的作品', { exact: true })] },
+  { path: '/ai', body: page => [page.getByRole('heading', { name: 'AI 助手', exact: true }),
+    page.getByRole('combobox', { name: '想查找或整理什么？' }),
+    ...['看看最近入库的作品，再找几部馆藏外的作品', '找出最近入库、我还没看过的作品', '列出我已标记的作品，最近入库的排前面',
+      '找出缺少中文译文的作品，按发行日期从新到旧排列'].map(name =>
+      page.getByRole('group', { name: '演示案例' }).getByRole('button', { name, exact: true })),
+    page.getByRole('button', { name: '展开对话记录', exact: true }).or(page.getByRole('complementary', { name: '对话记录', exact: true }))] },
   { path: '/', body: (page) => [page.locator('#grid [data-media-card]').first()] },
   { path: '/wall', body: (page) => [page.locator('[data-wall-tile]').first(), page.getByRole('button', { name: '退出播放墙' })] },
   { path: '/performers', body: (page) => [heading(page, '#index', '艺人'), indexEntries(page)] },
@@ -86,7 +93,7 @@ const ROUTES: readonly Route[] = [
     // 订阅管理链接进入统一关注列表。
     path: '/subscriptions?tab=feeds',
     body: (page) => [page.locator('#stats').getByRole('tab', { name: '关注列表', exact: true, selected: true }),
-      page.locator('#stats').getByRole('button', { name: '立即拉取', exact: true })],
+      heading(page, '#stats', '还没有关注来源')],
   },
   {
     path: '/subscriptions?tab=add',
@@ -129,9 +136,10 @@ const ROUTES: readonly Route[] = [
     body: (page) => [heading(page, '#main', '垃圾文件'), heading(page, '#grid', '没有待判断的垃圾文件')],
   },
   {
-    // 骨架只写「正在比对重复内容」；汇总块上那一格「重复内容」有没有重复组都会画，只有真页面有。
+    // 骨架的读数格只有「重复内容 · 」加一条微光；读数里写出组数的那一版有没有重复组都会画，只有真页面有。
     path: '/duplicates',
-    body: (page) => [heading(page, '#main', '重复文件'), page.locator('#stats').getByText('重复内容', { exact: true })],
+    body: (page) => [heading(page, '#main', '重复文件'),
+      page.locator('#stats [data-duplicates-frame] [data-catalog-readout]', { hasText: /^重复内容 · \d+ 组/ })],
   },
   {
     // 旧直达地址进入资源同步二级页。
@@ -151,12 +159,18 @@ const ROUTES: readonly Route[] = [
   // 名字对不上任何一家时要换成空态；骨架一直留着，读起来就是还在取。
   { path: '/agencies/不存在的事务所', body: (page) => [heading(page, '#index', '找不到这个事务所')] },
   { path: '/settings/library', body: configurationBody },
+  { path: '/settings/ai', body: page => [page.getByRole('tab', { name: 'AI 接入', selected: true }),
+    page.getByRole('navigation', { name: '本页目录', exact: true }).getByRole('link', { name: '任务与提示词', exact: true })
+      .or(page.getByRole('button', { name: '本页目录', exact: true })),
+    page.getByRole('form', { name: 'Claude', exact: true }), page.locator('#ai-usage').getByText('已计量请求', { exact: true })] },
   { path: '/diagnostics', body: page => [page.getByRole('tab', { name: '系统诊断', selected: true }), page.locator('#stats section[aria-label="库健康"]')] },
   { path: '/settings/diagnostics', body: page => [page.getByRole('tab', { name: '系统诊断', selected: true }), page.locator('#stats section[aria-label="库健康"]')] },
   { path: '/tasks', body: tasksBody },
   ...['', '/appearance', '/playback', '/jav', '/search', '/content'].map(section => ({ path: '/settings' + section,
     body: (page: Page) => [page.getByRole('dialog', { name: /外观与导航|浏览与播放|JAV 与新作|搜索与推荐|内容显示/ })] })),
   ...['subscriptions', 'downloads', 'network', 'maintenance'].map(section => ({ path: `/settings/${section}`, body: configurationBody })),
+  { path: '/settings/maintenance/repairs', body: page => [pageTitle(page, '修复与迁移'), page.locator('#main [data-manage-crumb] a[href="/settings/maintenance"]'),
+    page.locator('#stats section[aria-labelledby="repair-items"], #stats section[aria-labelledby^="repair-group-"]').first()] },
   {
     path: `/assets/${requiredEnv('PEACH_E2E_ITEM')}`,
     body: (page) => {
@@ -164,6 +178,14 @@ const ROUTES: readonly Route[] = [
       return [stage, stage.locator('video.vjs-tech')];
     },
   },
+];
+
+const LEGACY_ROUTES: readonly Route[] = [
+  ...Object.entries(CLEANUP_HASH_REDIRECTS).map(([hash, path]) => ({
+    path: '/data-cleanup' + hash, body: ROUTES.find(route => route.path === path)!.body,
+  })),
+  { path: '/subscriptions?tab=wants', body: ROUTES.find(route => route.path === '/jav?tab=wants')!.body },
+  { path: '/subscriptions?tab=source', body: page => [page.locator('#stats form[aria-label="资源搜索"]')] },
 ];
 
 async function assertHolds(page: Page, problems: string[], where: string): Promise<void> {
@@ -195,8 +217,360 @@ describe('路由冒烟', () => {
     await browser.close();
   });
 
+  it('AI 助手提交后自动查询馆藏，结果页仍可调整条件', { timeout: 30_000 }, async () => {
+    const keyword = 'catalog-example';
+    const efforts = ['default', 'low', 'high'];
+    const defaultEfforts = { search: 'low' };
+    let sent: unknown;
+    const opened = await visit(browser, '/ai', DESKTOP, async page => {
+      await page.route('**/api/libraries', route => route.fulfill({ json: { libraries: [{ id: 'fixture-library', name: 'Fixture library' }] } }));
+      await page.route('**/api/ai-library/connections', route => route.fulfill({ json: { providers: [
+        { id: 'openai', label: 'OpenAI', model: 'fixture-model', configured: true, efforts, default_efforts: defaultEfforts },
+        { id: 'deepseek', label: 'DeepSeek', model: 'deepseek-flash', configured: true, efforts, default_efforts: defaultEfforts },
+        { id: 'anthropic', label: 'Claude', model: 'claude-sonnet-5', configured: false, efforts, default_efforts: defaultEfforts },
+      ] } }));
+      await page.route('**/api/ai-library/search-models?provider=openai', route => route.fulfill({ json: { models: [
+        { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', efforts, default_efforts: defaultEfforts },
+      ] } }));
+      await page.route('**/api/ai-library/search-models?provider=deepseek', route => route.fulfill({ json: { models: [
+        { id: 'deepseek-flash', label: 'DeepSeek Flash', efforts, default_efforts: defaultEfforts },
+      ] } }));
+      await page.route('**/api/ai-library/search-plan', route => {
+        const request = route.request().postDataJSON();
+        sent = request;
+        if (request.query === 'Only show unwatched') {
+          return route.fulfill({ json: { filters: { q: keyword, state: 'fresh' } } });
+        }
+        if (request.query === 'Translate DEMO-001 to English') {
+          return route.fulfill({ json: { filters: {}, work: { kind: 'translate', target: 'DEMO-001', language: 'en' } } });
+        }
+        return route.fulfill({ json: { filters: { q: keyword, year: '2023' }, usage: { input_tokens: 31, output_tokens: 12 } } });
+      });
+      await page.route(url => url.pathname === '/api/items' && url.searchParams.get('q') === keyword
+        && url.searchParams.get('year') === '2024' && url.searchParams.get('library') === 'fixture-library',
+        route => route.fulfill({ json: { items: [{ id: 41, title: new URL(route.request().url()).searchParams.has('state')
+          ? 'Unwatched fixture work' : 'Fixture work' }] } }));
+      await page.route(url => url.pathname === '/api/items' && url.searchParams.get('q') === 'DEMO-001',
+        route => route.fulfill({ json: { items: [{ id: 42, code: 'DEMO-001', title: 'Work to translate' }] } }));
+    });
+    try {
+      const page = opened.page;
+      await page.getByRole('main').getByRole('button', { name: /媒体库/ }).click();
+      await page.getByRole('option', { name: 'Fixture library', exact: true }).click();
+      await page.getByRole('button', { name: '模型', exact: true }).click();
+      const choices = page.getByRole('dialog', { name: '模型', exact: true });
+      const providers = choices.getByRole('radiogroup', { name: 'AI 服务', exact: true });
+      assert.equal(await providers.getByRole('radio', { name: /Claude/ }).count(), 0);
+      const setup = choices.locator('[data-ai-provider-setup]');
+      await setup.getByRole('img', { name: 'Claude', exact: true }).waitFor({ state: 'visible' });
+      await setup.getByRole('link', { name: '配置 AI 服务', exact: true }).waitFor({ state: 'visible' });
+      await providers.getByText('DeepSeek', { exact: true }).click();
+      await choices.getByText('DeepSeek Flash', { exact: true }).waitFor({ state: 'visible' });
+      await providers.getByText('OpenAI · API Key', { exact: true }).click();
+      await choices.getByText('GPT-6.2-Sol', { exact: true }).click();
+      const effort = choices.getByRole('slider', { name: '思考强度' });
+      await effort.press('End');
+      await choices.locator('[data-effort-flow]').waitFor();
+      await effort.press('ArrowLeft');
+      await choices.locator('[data-effort-flow]').waitFor({ state: 'hidden' });
+      await effort.press('End');
+      await effort.press('Escape');
+      assert.equal(await page.locator('[data-ai-composer-trigger="end"]').innerText(), 'GPT-6.2-Sol');
+      await page.getByRole('button', { name: '查询条件', exact: true }).click();
+      const conditions = page.getByRole('dialog', { name: '查询条件', exact: true });
+      const yearRow = conditions.getByRole('button', { name: '发行年份', exact: true });
+      assert.equal(await yearRow.evaluate(node => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)');
+      await yearRow.click();
+      await conditions.getByRole('button', { name: /不限.*发行年份/ }).click();
+      await page.getByRole('option', { name: '2024', exact: true }).click();
+      await conditions.getByRole('button', { name: /发行年份.*2024/ }).press('Escape');
+      const composer = page.getByRole('combobox', { name: '想查找或整理什么？' });
+      await composer.fill('Find the fixture work');
+      await composer.press('Enter');
+      await page.getByRole('link', { name: 'Fixture work' }).waitFor({ state: 'visible' });
+      assert.equal(await composer.inputValue(), '');
+      assert.deepEqual(sent, { query: 'Find the fixture work', scope: 'library', prompt_language: 'zh-CN',
+        connection: { provider: 'openai', model: 'gpt-6.2-sol', effort: 'high' } });
+      const usageButton = page.getByRole('button', { name: 'AI 用量', exact: true });
+      await usageButton.click();
+      const usage = page.getByRole('dialog', { name: 'AI 用量', exact: true });
+      await usage.getByText('43', { exact: true }).waitFor({ state: 'visible' });
+      await page.keyboard.press('Escape');
+      const filter = page.getByRole('combobox', { name: '馆藏关键词或番号' });
+      assert.equal(await filter.isVisible(), false);
+      assert.equal(await page.locator('[data-ai-search-transcript] [data-search-step="library"]').count(), 1);
+      await page.getByRole('button', { name: '查询条件', exact: true }).click();
+      await conditions.getByRole('button', { name: /馆藏关键词或番号/ }).click();
+      await filter.waitFor({ state: 'visible' });
+      assert.equal(await filter.inputValue(), keyword);
+      await filter.press('Escape');
+      await composer.fill('Only show unwatched');
+      await composer.press('Enter');
+      await page.getByRole('link', { name: 'Unwatched fixture work' }).waitFor({ state: 'visible' });
+      assert.deepEqual((sent as { previous_filters: unknown }).previous_filters, { q: keyword, year: '2024' });
+      await composer.fill('Translate DEMO-001 to English');
+      await composer.press('Enter');
+      await page.getByRole('link', { name: 'Work to translate' }).waitFor({ state: 'visible' });
+    } finally {
+      await opened.close();
+    }
+  });
+
+  it('模型显隐随连接保存，助手仍可使用隐藏的默认模型', { timeout: 45_000 }, async () => {
+    const efforts = ['default', 'low'];
+    const default_efforts = { search: 'low' };
+    const models = [
+      { id: 'fixture-default', label: 'Default fixture', efforts, default_efforts },
+      { id: 'fixture-other', label: 'Other fixture', efforts, default_efforts },
+      { id: 'fixture-third', label: 'Third fixture', efforts, default_efforts },
+      { id: 'fixture-extra', label: 'Extra fixture', efforts, default_efforts },
+    ];
+    const opened = await visit(browser, '/settings/ai', DESKTOP, async page => {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await page.route('**/api/ai-library/connections', route => route.fulfill({ json: { providers: [
+        { id: 'openai', label: 'OpenAI', model: 'fixture-default', configured: true, efforts, default_efforts },
+        { id: 'deepseek', label: 'DeepSeek', model: 'fixture-default', configured: true, efforts, default_efforts },
+      ] } }));
+      await page.route('**/api/ai-library/search-models?provider=*', route => route.fulfill({ json: { models } }));
+    });
+    try {
+      const { page } = opened;
+      const manage = page.getByRole('region', { name: 'OpenAI', exact: true })
+        .getByRole('button', { name: '管理可见模型', exact: true });
+      await manage.click();
+      const editor = page.getByRole('dialog', { name: '管理可见模型', exact: true });
+      await editor.getByRole('button', { name: '隐藏 Default fixture', exact: true }).click();
+      await editor.getByRole('button', { name: '隐藏 Extra fixture', exact: true }).click();
+      await editor.getByText('显示 2 / 4 个模型', { exact: true }).waitFor();
+      await editor.getByRole('button', { name: '选择要添加的模型' }).click();
+      await page.getByRole('option', { name: 'Extra fixture', exact: true }).click();
+      await page.locator('[data-trigger="Select"]').waitFor({ state: 'detached' });
+      await editor.getByRole('button', { name: '添加', exact: true }).click();
+      const source = editor.getByRole('group', { name: 'Extra fixture', exact: true });
+      const grip = source.locator('[data-sidebar-grip]');
+      await grip.hover();
+      const handle = (await grip.boundingBox())!;
+      await page.mouse.down();
+      await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2 - 10);
+      await source.and(page.locator('[data-dragging]')).waitFor();
+      const target = await editor.getByRole('group', { name: 'Other fixture', exact: true }).evaluate((element: HTMLElement) => {
+        const list = element.parentElement!.getBoundingClientRect();
+        return { x: list.left + 40, y: list.top + element.offsetTop + element.offsetHeight * .25 };
+      });
+      await page.mouse.move(target.x, target.y, { steps: 8 });
+      await editor.locator('[data-navigation-drag-preview]:popover-open').waitFor();
+      await editor.locator('[data-navigation-drop-line]').waitFor();
+      await page.mouse.up();
+      await editor.getByRole('button', { name: '保存配置', exact: true }).click();
+      await editor.waitFor({ state: 'hidden' });
+      await page.locator('#drawer [data-sidebar-nav] [data-nav="ai"]').click();
+      await page.locator('[data-ai-composer-trigger="end"]').click();
+      const menu = page.getByRole('dialog', { name: '模型', exact: true });
+      await menu.getByText('Other fixture', { exact: true }).waitFor();
+      await menu.getByText('当前模型已隐藏，仍用于此对话', { exact: true }).waitFor();
+      assert.equal(await menu.getByRole('radio', { name: 'Default fixture', exact: true }).count(), 0);
+      assert.deepEqual(await menu.getByRole('radiogroup', { name: '模型', exact: true })
+        .getByRole('radio').evaluateAll(rows => rows.map(row => (row as HTMLInputElement).value)),
+      ['fixture-extra', 'fixture-other', 'fixture-third']);
+      await menu.getByText('DeepSeek', { exact: true }).click();
+      await menu.getByRole('radio', { name: 'Default fixture', exact: true }).waitFor();
+    } finally {
+      await opened.close();
+    }
+  });
+
+  it('AI 助手无可用服务时在欢迎区显示配置主按钮', { timeout: 30_000 }, async () => {
+    for (const status of [200, 403]) {
+      const opened = await visit(browser, '/ai', DESKTOP, async page => {
+        await page.route('**/api/ai-library/connections', route => route.fulfill({ status, json: status === 200
+          ? { providers: [{ id: 'openai', label: 'OpenAI', configured: false }] }
+          : { detail: { message: 'AI connection access denied' } } }));
+      });
+      try {
+        const configure = opened.page.getByRole('link', { name: '配置 AI 服务', exact: true });
+        await configure.waitFor({ state: 'visible' });
+        assert.equal(await configure.getAttribute('href'), '/settings/ai');
+        assert.ok(await configure.evaluate(node => node.classList.contains('bg-button-primary')));
+      } finally {
+        await opened.close();
+      }
+    }
+  });
+
+  it('AI 演示作品卡保留内边距，悬停只给标题加下划线', { timeout: 25_000 }, async () => {
+    const opened = await visit(browser, '/ai', DESKTOP);
+    try {
+      const page = opened.page;
+      await page.getByRole('button', { name: '看看最近入库的作品，再找几部馆藏外的作品', exact: true }).click();
+      await page.locator('[data-ai-search-composer-motion="active"]').waitFor();
+      assert.equal(await page.locator('[data-search-state="running"] [data-ai-search-thinking]').count(), 1);
+      await page.getByRole('button', { name: '停止等待', exact: true }).click();
+      await page.locator('[data-search-state="stopped"]').waitFor({ state: 'visible' });
+      await page.getByRole('button', { name: '重播演示', exact: true }).click();
+      assert.equal(await page.locator('[data-ai-search-results-loading]').count(), 0);
+      const card = page.locator('[data-ai-search-source="external"] [data-ai-search-work]');
+      const link = card.getByRole('link');
+      await link.hover();
+      const style = await link.evaluate(node => {
+        const image = node.querySelector('img')!;
+        const title = node.querySelector('[data-ai-search-work-title]')!;
+        return {
+          leftPadding: parseFloat(getComputedStyle(node).paddingInlineStart),
+          decoration: getComputedStyle(node).textDecorationLine,
+          titleDecoration: getComputedStyle(title).textDecorationLine,
+          portrait: image.clientHeight > image.clientWidth,
+        };
+      });
+      assert.ok(style.leftPadding > 0);
+      assert.equal(style.decoration, 'none');
+      assert.equal(style.titleDecoration, 'underline');
+      assert.equal(style.portrait, true);
+    } finally {
+      await opened.close();
+    }
+  });
+
+  it('在 AI 助手直接显示译文候选或配置入口', { timeout: 30_000 }, async () => {
+    for (const configured of [false, true]) {
+      const requests: unknown[] = [];
+      const opened = await visit(browser, '/ai', DESKTOP, async page => {
+        await page.route('**/api/ai-library/connections', route => route.fulfill({ json: { providers: [
+          { id: 'openai', label: 'OpenAI', model: 'fixture-model', configured },
+        ] } }));
+        await page.route(url => url.pathname === '/api/items' && url.searchParams.get('limit') === '24',
+          route => route.fulfill({ json: { items: [
+            { id: 41, title: 'Fixture work', code: 'FIX-041', is_jav: true },
+            { id: 42, title: 'Fixture work', code: 'FIX-041', is_jav: true },
+          ] } }));
+        await page.route('**/api/ai-library/assets/41', route => {
+          if (route.request().method() === 'GET') return route.fulfill({ json: { translations: [], official_samples: 0 } });
+          requests.push(route.request().postDataJSON());
+          return route.fulfill({ json: { task: 'translate', title: 'Fixture translation', token: 'fixture' } });
+        });
+      });
+      try {
+        const page = opened.page;
+        await page.getByRole('button', { name: '帮我翻译一部作品', exact: true }).click();
+        const replay = page.getByRole('button', { name: '重播演示', exact: true });
+        await replay.waitFor({ state: 'visible' });
+        const demo = page.getByRole('region', { name: '演示案例', exact: true });
+        await demo.getByRole('link', { name: /FIRST IMPRESSION 184/ }).waitFor({ state: 'visible' });
+        await demo.getByText('天音ミシェル', { exact: true }).waitFor({ state: 'visible' });
+        assert.equal(await demo.getByRole('img').evaluate(image => (image as HTMLImageElement).naturalWidth > 0), true);
+        const sampleTranslation = await demo.getByRole('textbox', { name: '译文标题', exact: true }).inputValue();
+        assert.match(sampleTranslation, /FIRST IMPRESSION 184.*天音ミシェル/);
+        assert.deepEqual(requests, []);
+        assert.equal(await page.getByRole('button', { name: '开始任务', exact: true }).count(), 0);
+        await replay.click();
+        await demo.getByRole('heading', { name: 'AI 生成的结果', exact: true }).waitFor({ state: 'hidden' });
+        await replay.waitFor({ state: 'visible' });
+        await page.getByRole('button', { name: '返回 AI 助手', exact: true }).click();
+        await page.getByRole('button', { name: '馆藏工具', exact: true }).click();
+        await page.getByRole('menuitem', { name: '帮我翻译一部作品', exact: true }).click();
+        await page.getByRole('button', { name: '翻译标题和简介', exact: true }).click();
+        const result = page.getByRole('region', { name: '翻译标题和简介', exact: true });
+        if (configured) {
+          const translated = result.getByRole('textbox', { name: '译文标题', exact: true });
+          await translated.waitFor({ state: 'visible' });
+          assert.equal(await translated.inputValue(), 'Fixture translation');
+          assert.deepEqual(requests, [{ task: 'translate', language: 'zh-CN', prompt_language: 'zh-CN' }]);
+        } else {
+          await result.getByRole('link', { name: '配置 AI 服务', exact: true }).waitFor({ state: 'visible' });
+          assert.deepEqual(requests, []);
+        }
+        assert.equal(await page.getByRole('dialog', { name: 'AI 助手', exact: true }).count(), 0);
+      } finally {
+        await opened.close();
+      }
+    }
+  });
+
+  it('ChatGPT 授权回执可以手动返回，也会自动返回订阅设置', { timeout: 30_000 }, async () => {
+    const path = '/settings/ai/authorization';
+    const settings = /\/settings\/ai\?connection=chatgpt$/;
+    const opened = await visit(browser, path, DESKTOP);
+    try {
+      const page = opened.page;
+      const heading = page.getByRole('heading', { name: 'ChatGPT 授权未完成', exact: true });
+      await heading.waitFor({ state: 'visible' });
+      await page.getByRole('link', { name: '返回 Peach', exact: true }).click();
+      await page.waitForURL(settings);
+      const method = page.getByRole('tab', { name: 'ChatGPT 订阅', exact: true, selected: true });
+      await method.waitFor({ state: 'visible' });
+      await page.goto(requiredEnv('PEACH_E2E_ORIGIN') + path);
+      await heading.waitFor({ state: 'visible' });
+      await page.waitForURL(settings);
+      await method.waitFor({ state: 'visible' });
+    } finally {
+      await opened.close();
+    }
+  });
+
+  it('ChatGPT 待授权的外链沿用主按钮的文字颜色、内边距和圆角', { timeout: 30_000 }, async () => {
+    let status = 'disconnected';
+    const opened = await visit(browser, '/settings/ai', DESKTOP, async page => {
+      await page.route('**/api/ai-library/connections', route => route.fulfill({ json: { providers: [
+        { id: 'openai', label: 'OpenAI', model: 'fixture-model', configured: false },
+        { id: 'openai-oauth', label: 'ChatGPT', model: 'fixture-model', configured: false, status },
+      ] } }));
+      await page.route('**/api/ai-library/openai/oauth', route => {
+        status = 'pending';
+        return route.fulfill({ json: { status, authorization_url: 'https://example.test/authorize' } });
+      });
+    });
+    try {
+      const colorAndShape = (node: Element) => {
+        const { color, borderRadius, paddingInlineStart } = getComputedStyle(node);
+        return { color, borderRadius, paddingInlineStart };
+      };
+      await opened.page.getByRole('tab', { name: 'ChatGPT 订阅', exact: true }).click();
+      const start = opened.page.getByRole('button', { name: '连接 ChatGPT 订阅', exact: true });
+      const expected = await start.evaluate(colorAndShape);
+      await start.click();
+      const link = opened.page.getByRole('link', { name: '前往 ChatGPT 授权', exact: true });
+      assert.deepEqual(await link.evaluate(colorAndShape), expected);
+      assert.equal(await link.getAttribute('target'), '_blank');
+    } finally {
+      await opened.close();
+    }
+  });
+
+  it('入库 toast 打开真实详情，标题使用番号或文件名，返回与前进恢复对应页面', { timeout: 60_000 }, async () => {
+    const id = Number(requiredEnv('PEACH_E2E_ITEM'));
+    let items: Array<{ id: number; kind: string; asset_id: number; label: string; at: number }> = [];
+    let reads = 0;
+    const opened = await visit(browser, '/stats', DESKTOP, async page => {
+      await page.route('**/api/result-updates', route => {
+        reads += 1;
+        return route.fulfill({ json: { ok: true, busy: true, result_versions: {}, ingest_notices: { epoch: 'toast-navigation', items } } });
+      });
+    });
+    try {
+      await expectBody(opened.page, '/stats', [statsInventoryTab(opened.page)]);
+      await opened.page.waitForFunction(() => document.title === '统计 · Peach');
+      assert.ok(reads > 0, '通知基线没有读取');
+      const response = await opened.page.request.get(`${requiredEnv('PEACH_E2E_ORIGIN')}/api/item?id=${id}`);
+      const item = await response.json();
+      const label = [item.display_code, item.code, item.name].map(value => String(value || '').trim()).find(Boolean);
+      assert.ok(label, '样本作品缺少番号与文件名');
+      items = [{ id: 1, kind: 'download', asset_id: id, label, at: 0 }];
+      const open = opened.page.locator('[data-sonner-toast]').filter({ hasText: '已入库并整理完成' }).getByRole('button', { name: '打开', exact: true });
+      await open.click({ timeout: 15_000 });
+      const stage = opened.page.getByRole('dialog', { name: '作品详情', exact: true });
+      await stage.locator('[data-item-detail] [data-item-title]').waitFor({ state: 'visible' });
+      assert.equal(new URL(opened.page.url()).pathname, `/assets/${id}`);
+      await opened.page.waitForFunction(expected => document.title === expected, `${label} · Peach`);
+      await opened.page.goBack();
+      await statsInventoryTab(opened.page).waitFor({ state: 'visible' });
+      await opened.page.waitForFunction(() => document.title === '统计 · Peach');
+      await opened.page.goForward();
+      await stage.locator('[data-item-detail] [data-item-title]').waitFor({ state: 'visible' });
+      await opened.page.waitForFunction(expected => document.title === expected, `${label} · Peach`);
+    } finally { await opened.close() }
+  });
+
   for (const viewport of VIEWPORTS) {
-    for (const route of ROUTES) {
+    for (const route of [...ROUTES, ...LEGACY_ROUTES]) {
       // 单条超时远小于 Python 侧的整轮超时：卡住的那一条自己报名字，不拖垮整轮输出。
       it(`${route.path} @ ${viewport.name}`, { timeout: 60_000 }, async () => {
         const opened = await visit(browser, route.path.startsWith('/works/') ? '/stats' : route.path, viewport);
@@ -228,17 +602,23 @@ describe('路由冒烟', () => {
     }
   }
 
-  /* 任务页与常驻的结果更新共用查询：离页卸掉任务页，结果更新继续低频读取。
-     固定空态让轮询保持十秒间隔；回到任务页前撤掉拦截，再读取服务端真实任务。
+  /* 任务页读完整任务列表，常驻的结果更新只读轻量版本：离页卸掉任务页后不再读任务列表，
+     结果更新继续低频读取。固定空态让轮询保持十秒间隔；回到任务页前撤掉拦截，再读取服务端真实任务。
      换页走 pushState + popstate：侧栏按钮、抽屉和浏览器后退最后走的都是这一条路。 */
   it('离开任务页卸载旧根，全局结果轮询持续，返回读取真实任务', { timeout: 120_000 }, async () => {
     const polls: number[] = [];
+    const updates: number[] = [];
     const opened = await visit(browser, '/tasks', DESKTOP, async (page) => {
       await page.route('**/api/tasks', route => route.fulfill({ json: {
         available: true, running: [], skipped: [], finished: [], finished_has_more: false,
       } }));
+      await page.route('**/api/result-updates', route => route.fulfill({ json: {
+        ok: true, busy: false, result_versions: {}, ingest_notices: { epoch: 'smoke', items: [] },
+      } }));
       page.on('request', (request) => {
-        if (new URL(request.url()).pathname === '/api/tasks') polls.push(performance.now());
+        const path = new URL(request.url()).pathname;
+        if (path === '/api/tasks') polls.push(performance.now());
+        if (path === '/api/result-updates') updates.push(performance.now());
       });
     });
     try {
@@ -262,6 +642,7 @@ describe('路由冒烟', () => {
       await expectBody(opened.page, '/stats', [statsInventoryTab(opened.page)]);
       await settle(opened.page);
       const leftAt = polls.length;
+      const updatesAt = updates.length;
       // 统计页自己也是 React 档：管理区正文里应当只剩它那一棵根。
       assert.equal(await opened.page.locator('#stats .peach-react').count(), 1,
         '管理区正文里不是只剩统计页那一棵 React 根');
@@ -271,12 +652,14 @@ describe('路由冒烟', () => {
       // 十二秒覆盖一次十秒轮询；允许观察窗口跨过两次，但每次必须至少相隔八秒。
       // 两秒余量容纳导航与计时误差，也能拒绝活跃任务的两秒节律或并行的重复请求。
       await opened.page.waitForTimeout(12_000);
-      const continued = polls.slice(leftAt);
+      // 离开任务页后，全局轮询只读轻量的结果版本，不再组装整张任务列表。
+      assert.equal(polls.length, leftAt, `离开任务页后仍在读取完整任务列表：${polls.length - leftAt} 次`);
+      const continued = updates.slice(updatesAt);
       assert.ok(continued.length >= 1 && continued.length <= 2,
         `离开任务页后全局结果轮询应持续单路低频读取，十二秒内看到 ${continued.length} 次请求`);
-      for (let index = leftAt; index < polls.length; index += 1) {
-        assert.ok(polls[index] - polls[index - 1] >= 8_000,
-          `全局任务轮询间隔过短：${Math.round(polls[index] - polls[index - 1])}ms`);
+      for (let index = Math.max(1, updatesAt); index < updates.length; index += 1) {
+        assert.ok(updates[index] - updates[index - 1] >= 8_000,
+          `全局结果轮询间隔过短：${Math.round(updates[index] - updates[index - 1])}ms`);
       }
 
       await opened.page.unroute('**/api/tasks');
@@ -327,7 +710,7 @@ describe('路由冒烟', () => {
       const beforeReturn = served;
       await go('/');
       await expectBody(opened.page, '/', [feedCards.first()]);
-      assert.equal(served, beforeReturn, '返回首页沿用新作缓存');
+      assert.equal(served, beforeReturn + 1, '返回首页读取最新新作');
       await go('/junk-files');
       await opened.page.locator('#count [data-junk-filters]').waitFor();
       assert.equal(await opened.page.locator('#feedNew').isHidden(), true, '垃圾文件页不展示订阅新作');

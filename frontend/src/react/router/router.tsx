@@ -38,8 +38,10 @@ import { LibraryProcessingDock } from '../library-processing/library-processing-
 import { NetworkBanner } from '../network-banner';
 import { TutorialCenter } from '../onboarding/tutorial-center';
 import { ClientUpdateBanner } from '../client-updates';
+import { ReleaseNotice } from '../release-notice';
 import { SettingsMatch } from './pages/settings';
 import { CatalogChrome } from './pages/catalog';
+import { MediaDirectoryBrowser } from '../catalog-folders/media-directory';
 import {
   BROWSE_ROUTES, CATALOG_PATHS, CATALOG_ROUTES, ENTITY_ROUTES, IMMERSE_ROUTES, INDEX_ROUTES, MANAGED_ROUTES, REDIRECT_ROUTES,
   isManagedPath, isRoutedPath, managedPage,
@@ -229,11 +231,13 @@ export function RouterRoot({ children, actions = null, background, processing = 
         <PeachRouter>
           <ManagedSurface />
           <CatalogChrome />
+          <MediaDirectoryBrowser />
           <QueueRequests />
           {processing && actions ? <LibraryProcessingDock toast={actions.toast} /> : null}
           {processing && actions ? <NetworkBanner /> : null}
           {processing && actions ? <ClientUpdateBanner navigate={actions.navigate} /> : null}
           {processing && actions ? <TutorialCenter actions={actions} /> : null}
+          {processing && actions ? <ReleaseNotice navigate={actions.navigate} /> : null}
           <RouteGroups>{children}</RouteGroups>
         </PeachRouter>
       </ShellActionsContext.Provider>

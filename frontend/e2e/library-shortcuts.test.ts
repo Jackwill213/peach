@@ -26,7 +26,7 @@ describe('我的收藏弹层', () => {
       assert.equal(await avatar.getAttribute('src'), '/test-avatar/archive');
       const missing = page.getByRole('link', { name: '未取得头像', exact: true }).locator('[data-shortcuts-avatar]');
       await missing.locator('svg').waitFor({ state: 'visible' });
-      assert.equal(await missing.locator('img').count(), 0);
+      assert.equal(await missing.locator('img').isVisible(), false);
     } finally { await opened.close() }
   });
   for (const viewport of VIEWPORTS) {
@@ -115,6 +115,8 @@ describe('我的收藏弹层', () => {
         await dialog.getByRole('tab', { name: '保存的筛选', exact: true }).press('Home');
         assert.equal(await dialog.getByRole('tab', { name: '全部', exact: true }).getAttribute('aria-selected'), 'true');
         await dialog.getByRole('tab', { name: '全部', exact: true }).press('End');
+        assert.equal(await dialog.getByRole('tab', { name: '事务所', exact: true }).getAttribute('aria-selected'), 'true');
+        await dialog.getByRole('tab', { name: '保存的筛选', exact: true }).click();
         assert.equal(await dialog.getByRole('tab', { name: '保存的筛选', exact: true }).getAttribute('aria-selected'), 'true');
         assert.equal(await dialog.getByRole('textbox', { name: '搜索收藏' }).count(), 0);
         await dialog.getByRole('textbox', { name: '筛选名称' }).fill('VR 待看');
